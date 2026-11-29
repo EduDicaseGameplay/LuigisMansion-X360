@@ -550,3 +550,6 @@ getValue__Q24Koga8ToolDataCFiPCcPUl 800BFED4
 findTypeResource__10JKRArchiveCFUlPCc 801D6FD4
 # Audio: JAudio DSP overload check stops a voice whenever its audio thread was held up (Source/hle/hle_audio.cpp).
 BreakLowerActiveDSPchannel__FUc 801A4980
+# LM-45 (0.3.14): the European double-buffered frame end; marks the last frame as picked up, then the translated body
+# runs (Source/hle/hle_vi.cpp). Behaviour documented by the LM PC port (docs/PAL_PARITY.md, "Frame presentation").
+palfn_80007844 80007844

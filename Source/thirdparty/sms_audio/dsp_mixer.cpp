@@ -478,28 +478,240 @@ void oscillate(Decoder& d, const Voice& v, int32_t* out, int n)
 
 // Resample `n` samples of voice `v` into out; returns the number produced
 // before a one-shot source ran dry (the rest is zero-filled).
-int resample(Decoder& d, const Voice& v, int32_t* out, int n)
+//
+// LM360 (0.3.13): the same computation with the decoder's state in local variables. The game thread spent up to
+// 120 ms a second in the mixer (0.3.12 console log, 12% of it). Kept in the Decoder, frac, the window and the
+// source state were stored and read back at every sample: each store through out[] may alias any memory for the
+// XDK compiler, and a load of a value just stored waits for it (load-hit-store on the Xenon). Three paths, each
+// the original's statements in the original order on locals, written back at the end: AFC ADPCM (9, 5: the sound
+// effects), LM's ring voices (direct PCM with the main-memory resolver: the music streams) and the rest (the
+// original pull()). Tests/mixer_equiv checks old and new byte for byte (outputs, voice blocks, decoder states) on
+// random voices of every source type.
+#if defined(_MSC_VER)
+#define MIX_INLINE __forceinline
+#else
+#define MIX_INLINE inline __attribute__((always_inline))
+#endif
+
+// decode_at's AFC case on locals (base and fbytes are the voice's, which nothing writes during a render).
+MIX_INLINE int32_t afc_decode(uint32_t i, uint32_t base, uint32_t fbytes, int32_t& h1, int32_t& h2, uint32_t& frame,
+                              const uint8_t*& fptr, uint32_t& fbase)
 {
-	uint32_t step = (uint32_t)v.ratio << 4; // Q12 -> Q16
-	int k;
-	for (k = 0; k < n; k++) {
-		if (d.ended && d.tail > 2)
-			break;
-		const int16_t* c = &g.res[(d.frac >> 10) * 4];
-		out[k]           = (c[0] * d.win[0] + c[1] * d.win[1] + c[2] * d.win[2] + c[3] * d.win[3]) >> 15;
-		d.frac += step;
-		while (d.frac >= 0x10000) {
-			d.frac -= 0x10000;
-			d.win[0] = d.win[1];
-			d.win[1] = d.win[2];
-			d.win[2] = d.win[3];
-			d.win[3] = (int16_t)pull(d, v);
+	const uint32_t f = i >> 4;
+	const uint8_t* p;
+	if (frame == f + 1 && fbase == base) {
+		p = fptr;
+	} else {
+		p     = aram(base + f * fbytes);
+		frame = f + 1;
+		fbase = base;
+		fptr  = p;
+	}
+	if (!p)
+		return 0;
+	int k = i & 15, r;
+	if (fbytes == 9) {
+		uint8_t b = p[1 + (k >> 1)];
+		r         = (k & 1) ? (b & 0xF) : (b >> 4);
+		r         = (r ^ 8) - 8;
+	} else {
+		uint8_t b = p[1 + (k >> 2)];
+		r         = (b >> (6 - 2 * (k & 3))) & 3;
+		r         = ((r ^ 2) - 2) * 4;
+	}
+	int scale = p[0] >> 4, pi = p[0] & 0xF;
+	int32_t s = ((int32_t)(r << scale) << 11) + g.coef[pi][0] * h1 + g.coef[pi][1] * h2;
+	s         = sat16(s >> 11);
+	h2        = h1;
+	h1        = s;
+	return s;
+}
+
+// The voice fields an AFC voice's pull() reads; constant during a render.
+struct AfcVoice {
+	uint32_t base, fbytes, endPos, loopStart;
+	bool looping;
+	int32_t loopYN1, loopYN2;
+};
+
+// pull() for an AFC voice (not direct PCM), on locals.
+MIX_INLINE int32_t afc_pull(const AfcVoice& a, uint32_t& idx, int32_t& h1, int32_t& h2, uint32_t& frame,
+                            const uint8_t*& fptr, uint32_t& fbase, bool& ended, int& tail)
+{
+	if (ended) {
+		tail++;
+		return 0;
+	}
+	if (idx >= a.endPos) {
+		if (a.looping && a.loopStart < a.endPos) {
+			idx = a.loopStart & ~15u;
+			h1  = a.loopYN1;
+			h2  = a.loopYN2;
+			while (idx < a.loopStart) {
+				afc_decode(idx, a.base, a.fbytes, h1, h2, frame, fptr, fbase);
+				idx++;
+			}
+		} else {
+			ended = true;
+			tail  = 1;
+			return 0;
 		}
 	}
+	int32_t s = afc_decode(idx, a.base, a.fbytes, h1, h2, frame, fptr, fbase);
+	idx++;
+	return s;
+}
+
+int resample_afc(Decoder& d, const Voice& v, int32_t* out, int n)
+{
+	const uint32_t step = (uint32_t)v.ratio << 4;
+	AfcVoice a;
+	a.base      = v.base;
+	a.fbytes    = v.sourceType;
+	a.endPos    = v.endPosition;
+	a.loopStart = v.loopStart;
+	a.looping   = v.looping != 0;
+	a.loopYN1   = v.loopYN1;
+	a.loopYN2   = v.loopYN2;
+	const int16_t* const res = g.res;
+	uint32_t frac = d.frac, idx = d.idx, frame = d.frame, fbase = d.fbase;
+	int32_t w0 = d.win[0], w1 = d.win[1], w2 = d.win[2], w3 = d.win[3], h1 = d.h1, h2 = d.h2;
+	const uint8_t* fptr = d.fptr;
+	bool ended = d.ended;
+	int tail = d.tail, k;
+	for (k = 0; k < n; k++) {
+		if (ended && tail > 2)
+			break;
+		const int16_t* c = &res[(frac >> 10) * 4];
+		out[k]           = (c[0] * w0 + c[1] * w1 + c[2] * w2 + c[3] * w3) >> 15;
+		frac += step;
+		while (frac >= 0x10000) {
+			frac -= 0x10000;
+			w0 = w1;
+			w1 = w2;
+			w2 = w3;
+			w3 = (int16_t)afc_pull(a, idx, h1, h2, frame, fptr, fbase, ended, tail);
+		}
+	}
+	d.frac   = frac;
+	d.win[0] = (int16_t)w0;
+	d.win[1] = (int16_t)w1;
+	d.win[2] = (int16_t)w2;
+	d.win[3] = (int16_t)w3;
+	d.idx    = idx;
+	d.h1     = h1;
+	d.h2     = h2;
+	d.frame  = frame;
+	d.fptr   = fptr;
+	d.fbase  = fbase;
+	d.ended  = ended;
+	d.tail   = tail;
 	for (int j = k; j < n; j++)
 		out[j] = 0;
 	return k;
 }
+
+// pull()'s LM ring case on locals. mram(a, n) answers for n samples at once (LM's resolver, hle_audio.cpp mix_mram:
+// a + 2n + 2 bytes inside MEM1, then the host address): while rpos < len the sample is seg0[rpos], the pointer
+// mram(rbase + 2 * rpos, 1) gives. Past len (after the wrap the position is not checked again) or when the whole
+// ring is not inside, each sample asks mram as before.
+int resample_ring(Decoder& d, const Voice& v, int32_t* out, int n)
+{
+	const uint32_t step = (uint32_t)v.ratio << 4, len = v.endPosition >> 16, loopStart = v.loopStart;
+	const int16_t* const res = g.res;
+	uint32_t frac = d.frac, remaining = d.remaining, rpos = d.rpos, rbase = d.rbase;
+	int32_t w0 = d.win[0], w1 = d.win[1], w2 = d.win[2], w3 = d.win[3], h1 = d.h1;
+	bool ended = d.ended, rwrapped = d.rwrapped;
+	int tail = d.tail, k;
+	const int16_t* seg0 = (rbase && len) ? g.mram(rbase, len) : 0;
+	for (k = 0; k < n; k++) {
+		if (ended && tail > 2)
+			break;
+		const int16_t* c = &res[(frac >> 10) * 4];
+		out[k]           = (c[0] * w0 + c[1] * w1 + c[2] * w2 + c[3] * w3) >> 15;
+		frac += step;
+		while (frac >= 0x10000) {
+			frac -= 0x10000;
+			w0 = w1;
+			w1 = w2;
+			w2 = w3;
+			int32_t s;
+			if (ended) {
+				tail++;
+				s = 0;
+			} else if (remaining == 0) {
+				ended = true;
+				s     = h1;
+			} else {
+				remaining--;
+				if (!rwrapped && rpos >= len) {
+					rwrapped = true;
+					rbase    = loopStart;
+					rpos     = 0;
+					seg0     = (rbase && len) ? g.mram(rbase, len) : 0;
+				}
+				const int16_t* seg = !rbase ? 0 : (seg0 && rpos < len) ? seg0 + rpos : g.mram(rbase + rpos * 2, 1);
+				rpos++;
+				h1 = seg ? *seg : 0;
+				s  = h1;
+			}
+			w3 = (int16_t)s;
+		}
+	}
+	d.frac      = frac;
+	d.win[0]    = (int16_t)w0;
+	d.win[1]    = (int16_t)w1;
+	d.win[2]    = (int16_t)w2;
+	d.win[3]    = (int16_t)w3;
+	d.remaining = remaining;
+	d.rpos      = rpos;
+	d.rbase     = rbase;
+	d.rwrapped  = rwrapped;
+	d.h1        = h1;
+	d.ended     = ended;
+	d.tail      = tail;
+	for (int j = k; j < n; j++)
+		out[j] = 0;
+	return k;
+}
+
+// The rest (PCM8, PCM16, direct PCM without the resolver): the original pull(), frac and the window on locals.
+int resample(Decoder& d, const Voice& v, int32_t* out, int n)
+{
+	if (v.sourceType == 9 || v.sourceType == 5)
+		return resample_afc(d, v, out, n);
+	if (v.sourceType == kDirectPcm && g.mram)
+		return resample_ring(d, v, out, n);
+	const uint32_t step = (uint32_t)v.ratio << 4; // Q12 -> Q16
+	const int16_t* const res = g.res;
+	uint32_t frac = d.frac;
+	int32_t w0 = d.win[0], w1 = d.win[1], w2 = d.win[2], w3 = d.win[3];
+	int k;
+	for (k = 0; k < n; k++) {
+		if (d.ended && d.tail > 2)
+			break;
+		const int16_t* c = &res[(frac >> 10) * 4];
+		out[k]           = (c[0] * w0 + c[1] * w1 + c[2] * w2 + c[3] * w3) >> 15;
+		frac += step;
+		while (frac >= 0x10000) {
+			frac -= 0x10000;
+			w0 = w1;
+			w1 = w2;
+			w2 = w3;
+			w3 = (int16_t)pull(d, v);
+		}
+	}
+	d.frac   = frac;
+	d.win[0] = (int16_t)w0;
+	d.win[1] = (int16_t)w1;
+	d.win[2] = (int16_t)w2;
+	d.win[3] = (int16_t)w3;
+	for (int j = k; j < n; j++)
+		out[j] = 0;
+	return k;
+}
+
+
 
 // The voice filters the microcode runs on a voice's resampled samples before
 // any send, in its order: the one-pole distance low-pass, then the biquad.

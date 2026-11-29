@@ -19,3 +19,4 @@ lm_env.txt
 pad_script.txt
 __pycache__/
 *.pyc
+lang/

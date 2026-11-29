@@ -45,16 +45,25 @@ HLE_FUNC(getValue__Q24Koga8ToolDataCFiPCcPUl) {
 // (Koga::EnManager::fn_800E98E0, PAL 800ECD0C, writes begin/end into an 8-byte struct) and walks its 16-byte entries:
 // the first of type 2 (+4) whose object (+0) has `obj` at +0x808 (unkEnManager1::fn_800E9C5C, PAL 800ED088);
 // returns that entry's object, or 0. Called for many objects every frame: ~19% of the game's code time (Xenia, hall).
+// LM360 (0.3.12): 0.3.11 console profile, 5-7% of the game thread here (counted under 800ECD0C, the last function this
+// HLE entered). The list getter is inlined: 800ECD0C loads the manager (r13 + 3368) and its list (+8) and 800E8E50
+// writes begin = list + 4, end = list + 2052 (128 entries). Their only other effect is stack below sp, which nothing
+// reads after the original returns. In MEM1 the entries are read straight from host memory.
 HLE_FUNC(fn_8009AEA4) {
-    const u32 obj = c.r[3], sp = c.r[1], lr = c.lr;
-    c.r[1] = sp - 88;  // the original's frame, back chain included: the list struct goes at +52
-    wr32(c.r[1], sp);
-    c.r[3] = c.r[1] + 52;
-    c.lr = 0x8009AEC8u;
-    guest_call(c, 0x800ECD0Cu);
-    const u32 begin = rd32(c.r[1] + 52), end = rd32(c.r[1] + 56);
-    c.r[1] = sp;
-    c.lr = lr;
+    const u32 obj = c.r[3];
+    const u32 list = rd32(rd32(c.r[13] + 3368u) + 8u);
+    const u32 begin = list + 4u, end = list + 2052u;
+    if (begin >= 0x80000000u && end <= 0x81800000u && end > begin) {
+        const u8* q = hostp(begin);
+        const u8* const qe = q + (end - begin);
+        for (; q != qe; q += 16) {
+            if (LM_BE32(*(const u32*)(q + 4)) != 2) continue;
+            const u32 e = LM_BE32(*(const u32*)q);
+            if ((e ? rd32(e + 2056) : 0u) == obj) break;
+        }
+        c.r[3] = q != qe ? LM_BE32(*(const u32*)q) : 0u;
+        return;
+    }
     u32 p = begin;
     for (; p != end; p += 16) {
         if (rd32(p + 4) != 2) continue;

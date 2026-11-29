@@ -59,6 +59,11 @@ void __cdecl main() {
         lm_log("[gx] display %ux%u%s%s: %s", vm.dwDisplayWidth, vm.dwDisplayHeight, vm.fIsWideScreen ? " widescreen" : "",
                vm.fIsHiDef ? " HD" : "", wide ? "16:9 (Hor+)" : force43 ? "4:3 (lm360_43.txt)" : "4:3");
     }
+    // LM360 (0.3.15): the language (Source/xbox360/lm_language.cpp): the menu needs the screen before the renderer
+    // takes it; a pack's files are read by hle_dvd.cpp and its main.dol texts patched after the DOL loads.
+    extern void lm_language_choose();
+    extern void lm_language_patch_dol();
+    lm_language_choose();
     extern bool lm_gx_init(void* mem, u32 memSize);
     if (!lm_gx_init(g_mem, kMem1Size)) lm_log("[gx] renderer init failed: continuing without picture");
     else lm_log("[gx] renderer ready (sms_gx core + Xenos back end)");
@@ -69,6 +74,7 @@ void __cdecl main() {
     u32 entry = 0;
     if (!boot_load_dol("game:\\sys\\main.dol", &entry))
         lm_fatal("game:\\sys\\main.dol is missing: copy the European disc's sys and files folders next to default.xex");
+    lm_language_patch_dol();
     u32 fstAddr = 0, fstSize = 0;
     if (!load_fst(&fstAddr, &fstSize)) lm_fatal("game:\\sys\\fst.bin is missing");
     boot_setup_lowmem("GLMP01", fstAddr, fstSize);

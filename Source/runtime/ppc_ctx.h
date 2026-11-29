@@ -135,6 +135,56 @@ LM_INLINE void wrf64(u32 a, double v) {
     LmF64 x; x.d = v; wr32(a, (u32)(x.u >> 32)); wr32(a + 4, (u32)x.u);
 }
 
+// LM360 (0.3.11): the same accesses with the memory base passed in. The generated code (ppc_gen.h) keeps g_mem in a
+// local (lm_m) for the whole function: through the global, the XDK compiler reloaded it after every store, since a
+// store through a u8*/u32* may change any global for it (disassembly of lm_code_017.obj: 4141 reloads for 4168
+// guest accesses), and the access waited for that load. The _s forms skip the hardware-register check: the generator
+// uses them only for accesses at r1 (the stack) or r13 (small data) plus an offset, which are always in MEM1.
+LM_INLINE u8* hostp_m(u8* m, u32 a) { return m + (a & (kHostMemSize - 1)); }
+LM_INLINE u32 rd32_m(u8* m, u32 a) { if (is_slow(a)) return mem_rd_slow(a, 4); return LM_BE32(*(const u32*)hostp_m(m, a)); }
+LM_INLINE u32 rd16_m(u8* m, u32 a) { if (is_slow(a)) return mem_rd_slow(a, 2); return LM_BE16(*(const u16*)hostp_m(m, a)); }
+LM_INLINE u32 rd8_m(u8* m, u32 a) { if (is_slow(a)) return mem_rd_slow(a, 1); return *hostp_m(m, a); }
+LM_INLINE void wr32_m(u8* m, u32 a, u32 v) {
+    LM_WATCH(a, v, 4);
+    if (is_slow(a)) { mem_wr_slow(a, v, 4); return; }
+    *(u32*)hostp_m(m, a) = LM_BE32(v);
+}
+LM_INLINE void wr16_m(u8* m, u32 a, u32 v) {
+    LM_WATCH(a, v, 2);
+    if (is_slow(a)) { mem_wr_slow(a, v & 0xFFFF, 2); return; }
+    *(u16*)hostp_m(m, a) = LM_BE16((u16)v);
+}
+LM_INLINE void wr8_m(u8* m, u32 a, u32 v) {
+    LM_WATCH(a, v, 1);
+    if (is_slow(a)) { mem_wr_slow(a, v & 0xFF, 1); return; }
+    *hostp_m(m, a) = (u8)v;
+}
+LM_INLINE u32 rd32_sm(u8* m, u32 a) { return LM_BE32(*(const u32*)hostp_m(m, a)); }
+LM_INLINE u32 rd16_sm(u8* m, u32 a) { return LM_BE16(*(const u16*)hostp_m(m, a)); }
+LM_INLINE u32 rd8_sm(u8* m, u32 a) { return *hostp_m(m, a); }
+LM_INLINE void wr32_sm(u8* m, u32 a, u32 v) { LM_WATCH(a, v, 4); *(u32*)hostp_m(m, a) = LM_BE32(v); }
+LM_INLINE void wr16_sm(u8* m, u32 a, u32 v) { LM_WATCH(a, v, 2); *(u16*)hostp_m(m, a) = LM_BE16((u16)v); }
+LM_INLINE void wr8_sm(u8* m, u32 a, u32 v) { LM_WATCH(a, v, 1); *hostp_m(m, a) = (u8)v; }
+#if LM_BIG_ENDIAN
+LM_INLINE float rdf32_m(u8* m, u32 a) { if (!is_slow(a)) return *(const float*)hostp_m(m, a); return rdf32(a); }
+LM_INLINE double rdf64_m(u8* m, u32 a) { if (!is_slow(a)) return *(const double*)hostp_m(m, a); return rdf64(a); }
+LM_INLINE void wrf32_m(u8* m, u32 a, float v) { LM_WATCH(a, 0, 4); if (!is_slow(a)) { *(float*)hostp_m(m, a) = v; return; } wrf32(a, v); }
+LM_INLINE void wrf64_m(u8* m, u32 a, double v) { LM_WATCH(a, 0, 8); if (!is_slow(a)) { *(double*)hostp_m(m, a) = v; return; } wrf64(a, v); }
+LM_INLINE float rdf32_sm(u8* m, u32 a) { return *(const float*)hostp_m(m, a); }
+LM_INLINE double rdf64_sm(u8* m, u32 a) { return *(const double*)hostp_m(m, a); }
+LM_INLINE void wrf32_sm(u8* m, u32 a, float v) { LM_WATCH(a, 0, 4); *(float*)hostp_m(m, a) = v; }
+LM_INLINE void wrf64_sm(u8* m, u32 a, double v) { LM_WATCH(a, 0, 8); *(double*)hostp_m(m, a) = v; }
+#else
+LM_INLINE float rdf32_m(u8*, u32 a) { return rdf32(a); }
+LM_INLINE double rdf64_m(u8*, u32 a) { return rdf64(a); }
+LM_INLINE void wrf32_m(u8*, u32 a, float v) { wrf32(a, v); }
+LM_INLINE void wrf64_m(u8*, u32 a, double v) { wrf64(a, v); }
+LM_INLINE float rdf32_sm(u8*, u32 a) { return rdf32(a); }
+LM_INLINE double rdf64_sm(u8*, u32 a) { return rdf64(a); }
+LM_INLINE void wrf32_sm(u8*, u32 a, float v) { wrf32(a, v); }
+LM_INLINE void wrf64_sm(u8*, u32 a, double v) { wrf64(a, v); }
+#endif
+
 LM_INLINE u32 fbits_lo(double v) { LmF64 x; x.d = v; return (u32)x.u; }
 LM_INLINE double fraw(u64 v) { LmF64 x; x.u = v; return x.d; }
 
@@ -193,8 +243,10 @@ void lm_enter(u32 a);  // log.cpp (a call: the inline store crashed cl with C100
 // Sampling profiler (runtime/prof.cpp, KB lesson MC3-27): every translated function records its entry; a thread on
 // another hardware thread samples it once a millisecond and logs the most frequent functions every 10 s ([prof]).
 // One store a call. Markers: 1 = scheduler idle (waiting for an interrupt), 2 = waiting for the render thread.
-extern volatile u32 g_lmCurFn, g_lmCurLr;
-#define LM_ENTER(a) (g_lmCurFn = (a), g_lmCurLr = c.lr)
+extern volatile u32 g_lmCurFn;
+// LM360 (0.3.12): only the function. Reading c.lr here waited for the caller's store of it a few instructions
+// before (load-hit-store on the Xenon, at every call); the profiler now reads lr from the running thread's Ctx.
+#define LM_ENTER(a) (g_lmCurFn = (a))
 // LM360 (0.3.9): after each call that returns into a function, the generator sets the marker back to it
 // (ppc_localize.py add_back), so the samples count the function the CPU is in, not the last one entered. One store.
 #define LM_BACK(a) (g_lmCurFn = (a))

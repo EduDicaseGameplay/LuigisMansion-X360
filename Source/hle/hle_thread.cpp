@@ -84,7 +84,8 @@ static void stall_report() {
 }
 
 // Late interrupts (audio diagnostics, LM-30): when a due interrupt waits more than 30 ms, the timer thread notes
-// the guest function running (g_lmCurFn/g_lmCurLr, the profiler's) at the longest point; run_due_irqs logs it.
+// the guest function running (g_lmCurFn and the running Ctx's lr, the profiler's) at the longest point; run_due_irqs logs it.
+u32 prof_cur_lr();  // runtime/prof.cpp: lr of the running guest thread (LM360 0.3.12)
 static volatile u32 s_lateFn = 0, s_lateLr = 0, s_lateMs = 0;
 static u32 s_lateInIrq = 0, s_lateEEoff = 0;
 extern u32 g_eeOffLr, g_eeOffFn, g_eeOffLrT[64], g_eeOffFnT[64];  // hle_os.cpp
@@ -98,7 +99,7 @@ static DWORD WINAPI timer_thread(LPVOID) {
         if (tnow >= due) {
             g_irqPending = 1;
             const u32 ms = (u32)((tnow - due) / (kTimerClock / 1000));
-            if (ms >= 30 && ms > s_lateMs) { s_lateFn = g_lmCurFn; s_lateLr = g_lmCurLr; s_lateMs = ms; }
+            if (ms >= 30 && ms > s_lateMs) { s_lateFn = g_lmCurFn; s_lateLr = prof_cur_lr(); s_lateMs = ms; }
         }
         Sleep(1);
         const u32 r = vi_retrace_count();
@@ -114,6 +115,9 @@ static DWORD WINAPI timer_thread(LPVOID) {
 
 static GuestThread* best_ready();
 static void switch_to(GuestThread* t);
+extern Ctx* volatile g_lmCurCtx;  // runtime/prof.cpp (LM360 0.3.12)
+static Ctx* s_bootCtxp = 0;  // the default thread runs on the boot Ctx (main360.cpp), not its GuestThread's
+static Ctx* thread_ctx(GuestThread* t) { return (s_threadCount && t == s_threads[0] && s_bootCtxp) ? s_bootCtxp : &t->ctx; }
 
 // Runs every due work item on the current guest thread, as an interrupt would.
 static bool run_due_irqs(Ctx& c) {
@@ -215,10 +219,12 @@ static void switch_to(GuestThread* t) {
     s_cur = t;
     t->state = TS_RUNNING;
     publish(t);
+    g_lmCurCtx = thread_ctx(t);
     extern u8 g_curThreadIdx;
     for (int i = 0; i < s_threadCount; i++) if (s_threads[i] == t) g_curThreadIdx = (u8)i;
     SwitchToFiber(t->fiber);
     for (int i = 0; i < s_threadCount; i++) if (s_threads[i] == prev) g_curThreadIdx = (u8)i;
+    g_lmCurCtx = thread_ctx(prev);
     // Back on prev's fiber.
 }
 
@@ -305,7 +311,8 @@ void sched_init(Ctx& boot) {
     t->guest = s_hleArea;
     s_threads[s_threadCount++] = t;
     s_cur = t;
-    (void)boot;
+    s_bootCtxp = &boot;
+    g_lmCurCtx = &boot;
 }
 
 // Called by OSInit before anything else: reserves guest memory just below the arena top.

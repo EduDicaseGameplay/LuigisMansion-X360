@@ -27,6 +27,7 @@ static FstEntry fst(u32 i) {
     return e;
 }
 
+static void pack_apply();
 static void fst_init() {
     if (s_fst) return;
     extern u32 g_fstAddr;
@@ -34,6 +35,7 @@ static void fst_init() {
     s_fstCount = rd32(s_fst + 8);
     s_names = s_fst + s_fstCount * 12;
     lm_log("[dvd] FST %08X, %u entries", s_fst, s_fstCount);
+    pack_apply();
 }
 
 static int name_cmp(u32 nameAddr, const char* s, int n) {
@@ -91,12 +93,51 @@ static void build_parents() {
     }
 }
 
+// LM360 (0.3.15): a language pack (Source/xbox360/lm_language.cpp, made by Tools/lm_language.py). Each file in its
+// pack.txt replaces the disc's: its FST entry (in guest memory, before the game opens anything) gets the pack file's
+// size and a disc offset past the real disc's end (0xA0000000 up, 32 KiB apart), and its reads come from
+// game:\lang\<code>\files instead of game:\files.
+extern const char* g_lmLang;
+static u8* s_packed = 0;
+static char s_packRoot[64];
+static s32 path_to_entry(const char* path);
+static void pack_apply() {
+    if (!g_lmLang) return;
+    char path[MAX_PATH];
+    _snprintf(path, sizeof path, "game:\\lang\\%s\\pack.txt", g_lmLang);
+    path[sizeof path - 1] = 0;
+    FILE* f = fopen(path, "rb");
+    if (!f) { lm_log("[lang] %s missing: the disc's files", path); return; }
+    _snprintf(s_packRoot, sizeof s_packRoot, "game:\\lang\\%s\\files", g_lmLang);
+    s_packRoot[sizeof s_packRoot - 1] = 0;
+    s_packed = (u8*)calloc(s_fstCount, 1);
+    u32 off = 0xA0000000u;
+    int n = 0, missing = 0;
+    static char line[600];
+    while (fgets(line, sizeof line, f)) {
+        if (line[0] == '#' || line[0] < '0' || line[0] > '9') continue;
+        unsigned size = 0;
+        char rel[520];
+        if (sscanf(line, "%u %511[^\r\n]", &size, rel + 1) != 2) continue;
+        rel[0] = '/';
+        const s32 e = path_to_entry(rel);
+        if (e <= 0 || fst((u32)e).isDir) { missing++; lm_log("[lang] pack file %s: not on the disc", rel); continue; }
+        wr32(s_fst + (u32)e * 12 + 4, off);
+        wr32(s_fst + (u32)e * 12 + 8, size);
+        s_packed[e] = 1;
+        off += (size + 0x7FFFu) & ~0x7FFFu;
+        n++;
+    }
+    fclose(f);
+    lm_log("[lang] pack %s: %d files from %s, %d not on the disc", g_lmLang, n, s_packRoot, missing);
+}
+
 static void entry_path(u32 entry, char* out, int size) {
     if (!s_parent) build_parents();
     u32 chain[32];
     int depth = 0;
     for (u32 e = entry; e && depth < 32; e = s_parent[e]) chain[depth++] = e;
-    int o = _snprintf(out, size, "%s", s_root);
+    int o = _snprintf(out, size, "%s", (s_packed && s_packed[entry]) ? s_packRoot : s_root);
     for (int i = depth - 1; i >= 0 && o < size - 1; i--) {
         out[o++] = '\\';
         for (u32 q = s_names + fst(chain[i]).nameOff; o < size - 1; q++) {

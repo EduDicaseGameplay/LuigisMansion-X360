@@ -9,7 +9,14 @@
 #include "log.h"
 #include <stdlib.h>
 
-volatile u32 g_lmCurFn = 0, g_lmCurLr = 0;
+volatile u32 g_lmCurFn = 0;
+// LM360 (0.3.12): the running guest thread's Ctx (hle_thread.cpp switch_to): the sampler reads its lr, the return
+// address of the last call made there (before 0.3.12 each function stored lr at entry: a load-hit-store per call).
+Ctx* volatile g_lmCurCtx = 0;
+u32 prof_cur_lr() {
+    Ctx* x = g_lmCurCtx;
+    return x ? x->lr : 0u;
+}
 
 #if !defined(LM_TRACE)
 namespace {
@@ -67,7 +74,7 @@ DWORD WINAPI sampler(void*) {
         const u32 fn = g_lmCurFn;
         if (!fn) continue;
         count(s_tab, fn);
-        const u32 lr = g_lmCurLr;
+        const u32 lr = prof_cur_lr();
         if (fn > 2 && lr >= 0x80003000u && lr < 0x80400000u) count(s_callers, lr);  // the call site
         if (++s_samples >= 10000) report();
     }

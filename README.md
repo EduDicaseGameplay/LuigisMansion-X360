@@ -5,7 +5,8 @@
 A native Xbox 360 port of **Luigi's Mansion** (Nintendo GameCube). The game is recompiled from **your own disc**
 into a native `.xex` that runs directly on the console, with no GameCube emulation.
 
-**Status:** the whole game is playable on a real Xbox 360, with graphics, audio, saves and controller.
+**Status:** the whole game is playable on a real Xbox 360, with graphics, audio, saves and controller, at
+60 Hz, in English, French, German, Spanish, Italian and (optionally) Brazilian Portuguese.
 Work on smoothness and small details continues.
 
 **No game data is included, and none will be.** You need your own copy of the game: the European release,
@@ -45,6 +46,14 @@ sys\     (from GameData/GLMP01_rev0/sys)
 files\   (from GameData/GLMP01_rev0/files)
 ```
 Start `default.xex` from your dashboard (Aurora, FSD...). Saves are created in a `saves` folder next to it.
+The five European languages are chosen inside the game.
+
+**Brazilian Portuguese (optional).** You also need your own North American disc (GLME01) and the Brazilian
+Portuguese fan translation made on it (`.rvz`, `.iso` or `.gcm`):
+`python Tools/lm_language.py "<North American disc>" "<PT-BR disc>" --out Builds/lang`
+Copy the `lang` folder from `Builds/lang` next to `default.xex`. When the game starts it asks for the language;
+with Portuguese, choose **English** in the game's own language menu (Portuguese takes its place). Never share
+the `lang` folder: it holds the translation.
 
 ## Found a bug or a glitch? Please tell me
 
@@ -59,6 +68,7 @@ please open an [issue](../../issues/new/choose) so I can try to fix it. It helps
 - The graphics and audio core comes from the Super Mario Sunshine Xbox 360 port (MIT license, see
   `Source/thirdparty/sms_gx/LICENSE.txt` and `Source/thirdparty/sms_audio/LICENSE.txt`).
 - Symbol names come from the Luigi's Mansion decompilation project's configuration (public domain).
+- The Brazilian Portuguese text is the work of the authors of the fan translation (not included).
 
 Luigi's Mansion is a trademark of Nintendo. This project is not affiliated with or endorsed by Nintendo.
 
@@ -69,8 +79,9 @@ Luigi's Mansion is a trademark of Nintendo. This project is not affiliated with 
 Port nativo de **Luigi's Mansion** (Nintendo GameCube) para Xbox 360. O jogo é recompilado a partir do **seu
 próprio disco** para um `.xex` nativo, que roda direto no console, sem emulação de GameCube.
 
-**Estado:** o jogo inteiro já pode ser jogado num Xbox 360 de verdade, com imagem, áudio, saves e controle. O
-trabalho continua na fluidez e em pequenos detalhes.
+**Estado:** o jogo inteiro já pode ser jogado num Xbox 360 de verdade, com imagem, áudio, saves e controle, a
+60 Hz, em inglês, francês, alemão, espanhol, italiano e (opcional) português do Brasil. O trabalho continua na
+fluidez e em pequenos detalhes.
 
 **Nenhum dado do jogo é ou será incluído.** É preciso ter a sua própria cópia: a versão europeia, revisão 0
 (*Luigi's Mansion (Europe) (En,Fr,De,Es,It)*). Nunca compartilhe os arquivos gerados pelo build: eles contêm
@@ -101,6 +112,14 @@ sys\     (de GameData/GLMP01_rev0/sys)
 files\   (de GameData/GLMP01_rev0/files)
 ```
 Inicie o `default.xex` pela sua dashboard (Aurora, FSD...). Os saves são criados numa pasta `saves` ao lado dele.
+Os cinco idiomas europeus são escolhidos dentro do jogo.
+
+**Português do Brasil (opcional).** Também é preciso o seu disco americano (GLME01) e a tradução PT-BR de fãs feita
+sobre ele (`.rvz`, `.iso` ou `.gcm`):
+`python Tools/lm_language.py "<disco americano>" "<disco PT-BR>" --out Builds/lang`
+Copie a pasta `lang` de `Builds/lang` para o lado do `default.xex`. Ao iniciar, o jogo pergunta o idioma; com o
+português, escolha **English** no menu de idioma do próprio jogo (o português ocupa o lugar dele). Nunca
+compartilhe a pasta `lang`: ela contém a tradução.
 
 ### Achou um bug ou glitch? Me avise
 
@@ -115,5 +134,6 @@ Se algo der errado (imagem, som, travamento, lentidão, um botão que não respo
 - O núcleo de gráficos e áudio vem do port do Super Mario Sunshine para Xbox 360 (licença MIT; ver
   `Source/thirdparty/sms_gx/LICENSE.txt` e `Source/thirdparty/sms_audio/LICENSE.txt`).
 - Os nomes de símbolos vêm da configuração do projeto de decompilação do Luigi's Mansion (domínio público).
+- O texto em português do Brasil é obra dos autores da tradução de fãs (não incluída).
 
 Luigi's Mansion é marca registrada da Nintendo. Este projeto não tem ligação com a Nintendo nem o seu apoio.

@@ -40,6 +40,73 @@ def mask32(mb, me):
     return m
 
 
+
+# LM360 (0.3.11): accesses at r1 (stack) or r13 (small data) plus a constant offset are always in MEM1, never the
+# hardware registers at 0xCC000000: they use the _s forms (Source/runtime/ppc_gen.h), without the check and without
+# the call to the slow path that came inline with every access. Applied to the finished text, after the localization
+# checker, to both the localized body and the plain one. A function that writes r13 itself (an OS exception path)
+# keeps the checked forms for r13.
+_MEMFN = r"(rd8|rd16|rd32|wr8|wr16|wr32|rdf32|rdf64|wrf32|wrf64)"
+_R13_WRITE = re.compile(r"(\br_13|c\.r\[13\]) = (?!c\.r\[13\];)")
+
+
+def stack_fast(lines):
+    bases = ["r_1", r"c\.r\[1\]"]
+    if not any(_R13_WRITE.search(l) for l in lines):
+        bases += ["r_13", r"c\.r\[13\]"]
+    b = "(?:%s)" % "|".join(bases)
+    direct = re.compile(r"\b%s\(\((%s \+ \(u32\)-?\d+)\)" % (_MEMFN, b))
+    block = re.compile(r"u32 ea_ = \(%s \+ \(u32\)-?\d+\);" % b)
+    via_ea = re.compile(r"\b%s\(ea_\b" % _MEMFN)
+    out = []
+    for l in lines:
+        l = direct.sub(lambda m: "%s_s((%s)" % (m.group(1), m.group(2)), l)
+        if block.search(l) and l.count("u32 ea_ =") == 1:
+            l = via_ea.sub(lambda m: "%s_s(ea_" % m.group(1), l)
+        out.append(l)
+    return out
+
+
+# LM360 (0.3.11): a compare followed at once by a branch on the same CR field's LT/GT/EQ bit. The branch tests the
+# comparison itself instead of reading the field back from Ctx (c.cr[f], written by cmps/cmpu with c.so loaded from
+# memory: about a dozen instructions and a load of a value just stored). The compare stays, so c.cr is what it was.
+# Only the next line, only when it starts with "if (c.crbit(n))" or "if (!c.crbit(n))"; nothing runs in between, so
+# the operands still hold the compared values. Checked for every operand pair class by Tests/cmp_fuse_check.py.
+_CMP = re.compile(r"^\s*c\.cmp([su])\((\d), ([^,;]+), ([^,;]+)\);$")
+_CR0 = re.compile(r"\bc\.setCr0\(([A-Za-z_][A-Za-z_0-9]*|c\.r\[\d+\])\);$")
+_IFBIT = re.compile(r"^(\s*if \(!?)c\.crbit\((\d+)\)(\) .*)$")
+_REL = ("<", ">", "==")
+
+
+def _fuse_expr(kind, a, b, bit):
+    t = "s32" if kind == "s" else "u32"
+    return "((%s)(%s) %s (%s)(%s))" % (t, a, _REL[bit], t, b)
+
+
+def cmp_fuse(lines):
+    out = list(lines)
+    for i in range(len(out) - 1):
+        m = _CMP.match(out[i])
+        if m:
+            kind, f, a, b = m.group(1), int(m.group(2)), m.group(3), m.group(4)
+        else:
+            m = _CR0.search(out[i])
+            if not m:
+                continue
+            kind, f, a, b = "s", 0, m.group(1), "0"
+        n = _IFBIT.match(out[i + 1])
+        if not n:
+            continue
+        bit = int(n.group(2))
+        if bit >> 2 != f or (bit & 3) == 3:
+            continue
+        out[i + 1] = n.group(1) + _fuse_expr(kind, a, b, bit & 3) + n.group(3)
+    return out
+
+
+def fast_text(lines):
+    return cmp_fuse(stack_fast(lines))
+
 class Unsupported(Exception):
     pass
 
@@ -643,7 +710,7 @@ class Recompiler:
     def gen_function(self, a, end, entry_name):
         g = FuncGen(self, a, end, entry_name)
         body = g.emit()
-        head = "// %s\nvoid f_%08X(Ctx& c) {\n\tLM_ENTER(0x%08Xu);\n" % (entry_name, a, a)
+        head = "// %s\nvoid f_%08X(Ctx& c) {\n\tLM_ENTER(0x%08Xu);\n\tLM_MEMBASE;\n" % (entry_name, a, a)
         if a in self.hook_index:
             head += "\tif (!g_hookBusy[%d]) { RUN_HOOK(%d, c); return; }\n" % (self.hook_index[a], self.hook_index[a])
         plain = ppc_localize.add_back(body, a)
@@ -655,16 +722,16 @@ class Recompiler:
                 self.loc_done += 1
                 if a in self.localize:
                     self.localized.append(a)
-                    ref = "// %s (plain translation, for the self-test)\nvoid f_%08X_ref(Ctx& c) {\n" % (entry_name, a)
-                    return head + "\n".join(lbody) + "\n}\n" + ref + "\n".join(plain) + "\n}\n"
-                return head + "\n".join(lbody) + "\n}\n"
+                    ref = "// %s (plain translation, for the self-test)\nvoid f_%08X_ref(Ctx& c) {\n\tLM_MEMBASE;\n" % (entry_name, a)
+                    return head + "\n".join(fast_text(lbody)) + "\n}\n" + ref + "\n".join(plain) + "\n}\n"
+                return head + "\n".join(fast_text(lbody)) + "\n}\n"
             key = "check failed" if why.startswith("check") else why
             self.loc_fail[key] += 1
             if why.startswith("check") and len(self.loc_fail_examples) < 12:
                 self.loc_fail_examples.append("%08X %s" % (a, why))
             if a in self.localize:
                 print("localize: %08X not eligible (%s)" % (a, why), file=sys.stderr)
-        return head + "\n".join(plain) + "\n}\n"
+        return head + "\n".join(fast_text(plain)) + "\n}\n"
 
     def address_taken(self):
         """Code addresses the game can call indirectly that are not function starts: words in data sections
@@ -742,7 +809,7 @@ class Recompiler:
         for i in range(0, len(texts), per_file):
             with open(os.path.join(out, "lm_code_%03d.cpp" % nfiles), "w") as f:
                 f.write("// Generated by Tools/recomp/ppc_recomp.py from the user's main.dol. Never commit.\n")
-                f.write("#include \"lm_funcs.h\"\n\n")
+                f.write("#include \"lm_funcs.h\"\n#include \"ppc_gen.h\"\n\n")
                 for a, t in texts[i:i + per_file]:
                     f.write(t)
             nfiles += 1
